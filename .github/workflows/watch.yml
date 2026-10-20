@@ -1,0 +1,81 @@
+name: Watch FilmCraft PR 2614
+
+on:
+  schedule:
+    # GitHub's shortest practical interval; scheduled runs may be delayed.
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      test_message:
+        description: Send a test message to Discord and exit
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: watch-pr-2614
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check PR state and notify Discord once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          WATCH_REPO: ${{ github.repository }}
+          TEST_MESSAGE: ${{ inputs.test_message }}
+        run: |
+          set -euo pipefail
+
+          if [ "${TEST_MESSAGE:-false}" = "true" ]; then
+            jq -n --arg content "✅ FilmCraft PR #2614 watcher is running in the cloud. https://github.com/storytold/filmcraft/pull/2614" \
+              '{content: $content}' \
+              | curl -fsSL -X POST -H "Content-Type: application/json" --data-binary @- "$DISCORD_WEBHOOK" >/dev/null
+            echo "Test message sent."
+            exit 0
+          fi
+
+          pr=$(curl -fsSL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/storytold/filmcraft/pulls/2614")
+          state=$(jq -r .state <<<"$pr")
+          merged=$(jq -r '.merged | tostring' <<<"$pr")
+          title=$(jq -r .title <<<"$pr")
+
+          if [ "$state" = "open" ]; then
+            echo "PR #2614 is still open; nothing to send."
+            exit 0
+          fi
+
+          marker="pr-2614-notified"
+          if curl -fsS -o /dev/null \
+               -H "Authorization: Bearer $GH_TOKEN" \
+               "https://api.github.com/repos/$WATCH_REPO/git/ref/heads/$marker"; then
+            echo "Already notified; the marker branch exists."
+            exit 0
+          fi
+
+          if [ "$merged" = "true" ]; then
+            content=$(printf '🎉 **PR #2614 merged**\n%s\nhttps://github.com/storytold/filmcraft/pull/2614' "$title")
+          else
+            content=$(printf '❌ **PR #2614 closed without merge**\n%s\nhttps://github.com/storytold/filmcraft/pull/2614' "$title")
+          fi
+
+          jq -n --arg content "$content" '{content: $content}' \
+            | curl -fsSL -X POST -H "Content-Type: application/json" --data-binary @- "$DISCORD_WEBHOOK" >/dev/null
+
+          sha=$(curl -fsSL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$WATCH_REPO/git/ref/heads/main" | jq -r .object.sha)
+          curl -fsSL -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$WATCH_REPO/git/refs" \
+            -d "{\"ref\":\"refs/heads/$marker\",\"sha\":\"$sha\"}" >/dev/null
+
+          echo "Notification sent and marker branch created."
